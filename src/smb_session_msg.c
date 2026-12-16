@@ -75,6 +75,9 @@ size_t          smb_session_recv_msg(smb_session *s, smb_message *msg)
     if ((size_t)payload_size < sizeof(smb_header))
         return 0;
 
+    // The status of the last answer, so an old error doesn't outlive it
+    s->nt_status = ((smb_packet *)data)->header.status;
+
     if (msg != NULL)
     {
         msg->packet = (smb_packet *)data;
