@@ -47,23 +47,11 @@
 #include "bdsm_debug.h"
 #include "smb_utils.h"
 
+// Names are UTF-8 whatever the process locale is: libdsm used to switch the
+// whole program to the environment's locale to find out.
 static const char *current_encoding(void)
 {
-#if defined( __APPLE__ )
-    return "UTF8";
-#elif !HAVE_NL_LANGINFO
     return "UTF-8";
-#else
-    static int locale_set = 0;
-
-    if (!locale_set)
-    {
-        setlocale(LC_ALL, "");
-        locale_set = 1;
-    }
-    //BDSM_dbg("%s\n", nl_langinfo(CODESET));
-    return nl_langinfo(CODESET);
-#endif
 }
 
 static size_t smb_iconv(const char *src, size_t src_len, char **dst,
