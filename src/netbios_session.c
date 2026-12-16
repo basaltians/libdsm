@@ -110,6 +110,11 @@ static int open_socket_and_connect(netbios_session *s)
 
 error:
     BDSM_perror("netbios_session_new, open_socket: ");
+    if (s->socket >= 0)
+    {
+        closesocket(s->socket);
+        s->socket = -1;
+    }
     return DSM_ERROR_NETWORK;
 }
 
