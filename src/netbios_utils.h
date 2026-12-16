@@ -68,4 +68,13 @@ void netbios_abort_ctx_destroy(struct netbios_abort_ctx *ctx);
 bool netbios_abort_ctx_is_aborted(struct netbios_abort_ctx *ctx);
 void netbios_abort_ctx_abort(struct netbios_abort_ctx *ctx);
 
+/* Waits until `fd` reports one of `events` (POLLIN/POLLOUT), the abort
+ * context fires, or `timeout_ms` passes (a negative timeout waits forever).
+ * Uses poll(), so any descriptor number works (select() overflows its fd_set
+ * for descriptors >= FD_SETSIZE).
+ * Returns the fd's revents (> 0) when ready, 0 on timeout, -1 on error or abort.
+ */
+int netbios_abort_ctx_wait(struct netbios_abort_ctx *ctx, int fd, short events,
+                           int timeout_ms);
+
 #endif

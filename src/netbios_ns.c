@@ -45,6 +45,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <poll.h>
 #include <assert.h>
 
 #ifdef HAVE_SYS_QUEUE_H
@@ -180,46 +181,13 @@ static ssize_t netbios_ns_send_packet(netbios_ns* ns, netbios_query* q, uint32_t
     addr.sin_family       = AF_INET;
     addr.sin_port         = htons(NETBIOS_PORT_NAME);
 
-    while (true)
-    {
-        fd_set read_fds, write_fds;
-        int nfds, ret;
+    if (netbios_abort_ctx_wait(&ns->abort_ctx, ns->socket, POLLOUT, -1) <= 0)
+        return -1;
 
-        FD_ZERO(&read_fds);
-        FD_ZERO(&write_fds);
-        FD_SET(ns->socket, &write_fds);
-#ifdef NS_ABORT_USE_PIPE
-        FD_SET(ns->abort_ctx.pipe[0], &read_fds);
-        nfds = (ns->socket > ns->abort_ctx.pipe[0] ? ns->socket : ns->abort_ctx.pipe[0]) + 1;
-#else
-        nfds = ns->socket + 1;
-#endif
-
-        ret = select(nfds, &read_fds, &write_fds, NULL, NULL);
-        if (ret < 0)
-        {
-            BDSM_perror("netbios_ns_send_packet: select: ");
-            return -1;
-        }
-
-#ifdef NS_ABORT_USE_PIPE
-        if (FD_ISSET(ns->abort_ctx.pipe[0], &read_fds))
-            return -1;
-#else
-        if (netbios_abort_ctx_is_aborted(&ns->abort_ctx))
-            return -1;
-#endif
-
-        if (FD_ISSET(ns->socket, &write_fds))
-        {
-            BDSM_dbg("Sending netbios packet to %s\n", inet_ntoa(addr.sin_addr));
-            return sendto(ns->socket, (void *)q->packet,
-                          sizeof(netbios_query_packet) + q->cursor, 0,
-                          (struct sockaddr *)&addr, sizeof(struct sockaddr_in));
-        }
-    }
-
-    return -1;
+    BDSM_dbg("Sending netbios packet to %s\n", inet_ntoa(addr.sin_addr));
+    return sendto(ns->socket, (void *)q->packet,
+                  sizeof(netbios_query_packet) + q->cursor, 0,
+                  (struct sockaddr *)&addr, sizeof(struct sockaddr_in));
 }
 
 #ifndef _WIN32
@@ -463,45 +431,24 @@ static ssize_t netbios_ns_recv(netbios_ns *ns,
     assert(ns != NULL);
 
     sock = ns->socket;
-#ifdef NS_ABORT_USE_PIPE
-    int abort_fd =  ns->abort_ctx.pipe[0];
-#else
-    int abort_fd = -1;
-#endif
+    int timeout_ms = timeout == NULL ? -1
+        : (int)(timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
 
     if (out_name_query)
         out_name_query->type = NAME_QUERY_TYPE_INVALID;
 
     while (true)
     {
-        fd_set read_fds, error_fds;
-        int res, nfds;
+        int res;
 
-        FD_ZERO(&read_fds);
-        FD_ZERO(&error_fds);
-        FD_SET(sock, &read_fds);
-#ifdef NS_ABORT_USE_PIPE
-        FD_SET(abort_fd, &read_fds);
-#endif
-        FD_SET(sock, &error_fds);
-        nfds = (sock > abort_fd ? sock : abort_fd) + 1;
+        res = netbios_abort_ctx_wait(&ns->abort_ctx, sock, POLLIN, timeout_ms);
 
-        res = select(nfds, &read_fds, 0, &error_fds, timeout);
-
-        if (res < 0)
+        if (res < 0 || (res & (POLLERR | POLLNVAL)))
             goto error;
-        if (FD_ISSET(sock, &error_fds))
-            goto error;
+        if (res == 0)
+            return 0;
 
-#ifdef NS_ABORT_USE_PIPE
-        if (FD_ISSET(abort_fd, &read_fds))
-            return -1;
-#else
-        if (netbios_abort_ctx_is_aborted(&ns->abort_ctx))
-            return -1;
-#endif
-
-        else if (FD_ISSET(sock, &read_fds))
+        if (res & (POLLIN | POLLHUP))
         {
             struct sockaddr_in addr;
             socklen_t addr_len = sizeof(struct sockaddr_in);

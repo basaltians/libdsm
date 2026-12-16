@@ -38,10 +38,69 @@
 
 #include "netbios_utils.h"
 
+#include <errno.h>
+#include <poll.h>
+#include <time.h>
+
 #ifdef NS_ABORT_USE_PIPE
 #include <unistd.h>
 #include <fcntl.h>
 #endif
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int netbios_abort_ctx_wait(struct netbios_abort_ctx *ctx, int fd, short events,
+                           int timeout_ms)
+{
+    const int64_t deadline = timeout_ms < 0 ? 0 : monotonic_ms() + timeout_ms;
+
+    while (true)
+    {
+        struct pollfd fds[2];
+        nfds_t nfds = 1;
+        int remaining = -1;
+        int ret;
+
+        if (netbios_abort_ctx_is_aborted(ctx))
+            return -1;
+
+        fds[0].fd = fd;
+        fds[0].events = events;
+        fds[0].revents = 0;
+#ifdef NS_ABORT_USE_PIPE
+        fds[1].fd = ctx->pipe[0];
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+        nfds = 2;
+#endif
+        if (timeout_ms >= 0)
+        {
+            int64_t left = deadline - monotonic_ms();
+            remaining = left > 0 ? (int)left : 0;
+        }
+
+        ret = poll(fds, nfds, remaining);
+        if (ret < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (ret == 0)
+            return 0;
+#ifdef NS_ABORT_USE_PIPE
+        if (fds[1].revents)
+            return -1;
+#endif
+        if (fds[0].revents)
+            return fds[0].revents;
+    }
+}
 
 static short  nibble_encode(char c)
 {
@@ -180,16 +239,14 @@ int netbios_abort_ctx_init(struct netbios_abort_ctx *ctx)
 
 bool netbios_abort_ctx_is_aborted(struct netbios_abort_ctx *ctx)
 {
-    fd_set        read_fds;
+    struct pollfd pfd = { .fd = ctx->pipe[0], .events = POLLIN, .revents = 0 };
     int           res;
-    struct timeval timeout = {0, 0};
 
-    FD_ZERO(&read_fds);
-    FD_SET(ctx->pipe[0], &read_fds);
+    do
+        res = poll(&pfd, 1, 0);
+    while (res < 0 && errno == EINTR);
 
-    res = select(ctx->pipe[0] + 1, &read_fds, NULL, NULL, &timeout);
-
-    return (res < 0 || FD_ISSET(ctx->pipe[0], &read_fds));
+    return (res < 0 || pfd.revents != 0);
 }
 
 void netbios_abort_ctx_abort(struct netbios_abort_ctx *ctx)

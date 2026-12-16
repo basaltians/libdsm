@@ -47,6 +47,7 @@
 #endif
 #include <fcntl.h>
 #include <errno.h>
+#include <poll.h>
 
 #include "smb_defs.h"
 #include "bdsm_debug.h"
@@ -94,43 +95,15 @@ static int open_socket_and_connect(netbios_session *s)
             goto error;
 
         /* Wait for connection, cf. EINPROGRESS in man connect(2) */
-        while (true)
+        int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT, -1);
+        if (ret <= 0)
+            goto error;
+
+        if (getsockopt(s->socket, SOL_SOCKET, SO_ERROR, &ret,
+                       &(socklen_t){ sizeof (ret) }) || ret)
         {
-            fd_set read_fds, write_fds;
-            int nfds, ret;
-
-            FD_ZERO(&read_fds);
-            FD_ZERO(&write_fds);
-            FD_SET(s->socket, &write_fds);
-#ifdef NS_ABORT_USE_PIPE
-            FD_SET(s->abort_ctx.pipe[0], &read_fds);
-            nfds = (s->socket > s->abort_ctx.pipe[0] ? s->socket : s->abort_ctx.pipe[0]) + 1;
-#else
-            nfds = s->socket + 1;
-#endif
-
-            ret = select(nfds, &read_fds, &write_fds, NULL, NULL);
-            if (ret < 0)
-                goto error;
-
-#ifdef NS_ABORT_USE_PIPE
-            if (FD_ISSET(s->abort_ctx.pipe[0], &read_fds))
-                return DSM_ERROR_GENERIC;
-#else
-            if (netbios_abort_ctx_is_aborted(&s->abort_ctx))
-                return DSM_ERROR_GENERIC;
-#endif
-
-            if (FD_ISSET(s->socket, &write_fds))
-            {
-                if (getsockopt(s->socket, SOL_SOCKET, SO_ERROR, &ret,
-                               &(socklen_t){ sizeof (ret) }) || ret)
-                {
-                    errno = ret;
-                    goto error;
-                }
-                break; /* Success */
-            }
+            errno = ret;
+            goto error;
         }
     }
     return DSM_SUCCESS;
@@ -326,95 +299,32 @@ int               netbios_session_packet_send(netbios_session *s)
     s->packet->length = htons(s->packet_cursor);
     to_send           = sizeof(netbios_session_packet) + s->packet_cursor;
 
-    while (true)
+    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT, -1);
+    if (ret <= 0)
+        return 0;
+
+    ssize_t sent = send(s->socket, (void *)s->packet, to_send, MSG_NOSIGNAL);
+
+    if (sent != to_send)
     {
-        fd_set read_fds, write_fds;
-        int nfds, ret;
-
-        FD_ZERO(&read_fds);
-        FD_ZERO(&write_fds);
-        FD_SET(s->socket, &write_fds);
-#ifdef NS_ABORT_USE_PIPE
-        FD_SET(s->abort_ctx.pipe[0], &read_fds);
-        nfds = (s->socket > s->abort_ctx.pipe[0] ? s->socket : s->abort_ctx.pipe[0]) + 1;
-#else
-        nfds = s->socket + 1;
-#endif
-
-        ret = select(nfds, &read_fds, &write_fds, NULL, NULL);
-        if (ret < 0)
-        {
-            BDSM_perror("netbios_session_packet_send: select: ");
-            return 0;
-        }
-
-#ifdef NS_ABORT_USE_PIPE
-        if (FD_ISSET(s->abort_ctx.pipe[0], &read_fds))
-            return 0;
-#else
-        if (netbios_abort_ctx_is_aborted(&s->abort_ctx))
-            return 0;
-#endif
-
-        if (FD_ISSET(s->socket, &write_fds))
-        {
-            ssize_t sent = send(s->socket, (void *)s->packet, to_send, MSG_NOSIGNAL);
-
-            if (sent != to_send)
-            {
-                BDSM_perror("netbios_session_packet_send: Unable to send (full?) packet");
-                return 0;
-            }
-
-            return sent;
-        }
+        BDSM_perror("netbios_session_packet_send: Unable to send (full?) packet");
+        return 0;
     }
 
-    return 0;
+    return sent;
 }
 
 static ssize_t netbios_session_recv(netbios_session *s, void *buf, size_t len)
 {
-    while (true)
-    {
-        fd_set read_fds;
-        int nfds, ret;
+    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLIN, -1);
+    if (ret <= 0)
+        return -1;
 
-        FD_ZERO(&read_fds);
-        FD_SET(s->socket, &read_fds);
-#ifdef NS_ABORT_USE_PIPE
-        FD_SET(s->abort_ctx.pipe[0], &read_fds);
-        nfds = (s->socket > s->abort_ctx.pipe[0] ? s->socket : s->abort_ctx.pipe[0]) + 1;
-#else
-        nfds = s->socket + 1;
-#endif
+    ssize_t res = recv(s->socket, buf, len, 0);
 
-        ret = select(nfds, &read_fds, NULL, NULL, NULL);
-        if (ret < 0)
-        {
-            BDSM_perror("netbios_session_recv: select: ");
-            return -1;
-        }
-
-#ifdef NS_ABORT_USE_PIPE
-        if (FD_ISSET(s->abort_ctx.pipe[0], &read_fds))
-            return -1;
-#else
-        if (netbios_abort_ctx_is_aborted(&s->abort_ctx))
-            return -1;
-#endif
-
-        if (FD_ISSET(s->socket, &read_fds))
-        {
-            ssize_t res = recv(s->socket, buf, len, 0);
-
-            if (res <= 0)
-                BDSM_perror("netbios_session_recv: recv: ");
-            return res;
-        }
-    }
-
-    return -1;
+    if (res <= 0)
+        BDSM_perror("netbios_session_recv: recv: ");
+    return res;
 }
 
 static ssize_t    netbios_session_get_next_packet(netbios_session *s)
