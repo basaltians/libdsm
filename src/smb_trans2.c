@@ -496,16 +496,19 @@ smb_file  *smb_fstat(smb_session *s, smb_tid tid, const char *path)
         return NULL;
     }
 
-    if (reply.payload_size < sizeof(smb_tr2_path_info))
+    if (reply.payload_size < sizeof(smb_trans2_resp))
     {
         BDSM_dbg("[smb_fstat]Malformed message %s\n", path);
         return NULL;
     }
 
+    // The data starts where the answer says, counted from the SMB header
     tr2_resp  = (smb_trans2_resp *)reply.packet->payload;
-    info      = (smb_tr2_path_info *)(tr2_resp->payload + 4); //+4 is padding
+    info      = (smb_tr2_path_info *)((uint8_t *)reply.packet + tr2_resp->data_offset);
 
-    if (info->name + info->name_len > reply.packet->payload + reply.payload_size)
+    if ((uint8_t *)info < reply.packet->payload
+        || (uint8_t *)info + sizeof(smb_tr2_path_info) > reply.packet->payload + reply.payload_size
+        || info->name + info->name_len > reply.packet->payload + reply.payload_size)
     {
         BDSM_dbg("[smb_fstat]Malformed message %s\n", path);
         return NULL;
@@ -517,7 +520,8 @@ smb_file  *smb_fstat(smb_session *s, smb_tid tid, const char *path)
 
     file->name_len  = smb_from_utf16((const char *)info->name, info->name_len,
                                      &file->name);
-    file->name[info->name_len / 2] = 0;
+    if (file->name)
+        file->name[file->name_len] = 0;
 
     file->created     = info->created;
     file->accessed    = info->accessed;
