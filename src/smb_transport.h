@@ -38,6 +38,7 @@ void *            smb_transport_new_session(size_t buf_size);
 void              smb_transport_destroy_session(void *s);
 void              smb_transport_abort_session(void *);
 void              smb_transport_set_timeout(void *, int timeout_ms);
+void              smb_transport_set_port(void *, uint16_t port);
 
 /**
  * @internal

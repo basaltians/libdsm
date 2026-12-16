@@ -118,6 +118,12 @@ void            smb_session_set_timeout(smb_session *s, int timeout_ms)
     smb_transport_set_timeout(s->transport.session, timeout_ms);
 }
 
+void            smb_session_set_port(smb_session *s, uint16_t port)
+{
+    assert(s != NULL && s->transport.session != NULL);
+    smb_transport_set_port(s->transport.session, port);
+}
+
 void            smb_session_set_creds(smb_session *s, const char *domain,
                                       const char *login, const char *password)
 {

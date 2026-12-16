@@ -216,6 +216,11 @@ void              netbios_session_set_timeout(netbios_session *s, int timeout_ms
     s->timeout_ms = timeout_ms > 0 ? timeout_ms : 0;
 }
 
+void              netbios_session_set_port(netbios_session *s, uint16_t port)
+{
+    s->port = port;
+}
+
 int netbios_session_connect(uint32_t ip, netbios_session *s,
                             const char *name, int direct_tcp)
 {
@@ -227,7 +232,12 @@ int netbios_session_connect(uint32_t ip, netbios_session *s,
 
     assert(s != NULL && s->packet != NULL);
 
-    if (direct_tcp)
+    if (s->port != 0)
+    {
+        ports[0] = htons(s->port);
+        nb_ports = 1;
+    }
+    else if (direct_tcp)
     {
         ports[0] = htons(NETBIOS_PORT_DIRECT);
         ports[1] = htons(NETBIOS_PORT_DIRECT_SECONDARY);

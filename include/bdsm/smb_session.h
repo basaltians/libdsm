@@ -84,6 +84,17 @@ BDSM_EXPORT
 void            smb_session_set_timeout(smb_session *s, int timeout_ms);
 
 /**
+ * @brief Connect to this TCP port instead of the transport's defaults.
+ * @details The default (0) tries 445 then 139 for SMB_TRANSPORT_TCP and 139 for
+ * SMB_TRANSPORT_NBT. Call before smb_session_connect().
+ *
+ * @param s The session object.
+ * @param port The TCP port, or 0 for the defaults.
+ */
+BDSM_EXPORT
+void            smb_session_set_port(smb_session *s, uint16_t port);
+
+/**
  * @brief Set the credentials for this session.
  * @details Any of the params except s can be NULL.
  *
