@@ -58,6 +58,9 @@ static smb_message *smb_tr2_recv(smb_session *s)
 
     if (!smb_session_recv_msg(s, &recv))
         return NULL;
+    if (!smb_session_check_nt_status(s, &recv)
+        || recv.payload_size < sizeof(smb_trans2_resp))
+        return NULL;
     tr2         = (smb_trans2_resp *)recv.packet->payload;
     growth      = tr2->total_data_count - tr2->data_count;
     res         = smb_message_grow(&recv, growth);
@@ -70,7 +73,13 @@ static smb_message *smb_tr2_recv(smb_session *s)
     while (remaining > 0)
     {
         remaining = smb_session_recv_msg(s, &recv);
-        if (remaining)
+        if (!remaining || !smb_session_check_nt_status(s, &recv)
+            || recv.payload_size < sizeof(smb_trans2_resp))
+        {
+            // A part of the answer is missing: fail rather than return less
+            smb_message_destroy(res);
+            return NULL;
+        }
         {
             tr2   = (smb_trans2_resp *)recv.packet->payload;
             /*
@@ -95,8 +104,12 @@ static void smb_tr2_find2_parse_entries(smb_file **files_p, smb_tr2_find2_entry 
     smb_file *tmp = NULL;
     size_t   i;
 
-    for (i = 0; i < count && (uint8_t *)iter < eod; i++)
+    for (i = 0; i < count; i++)
     {
+        if ((uint8_t *)iter + sizeof(smb_tr2_find2_entry) > eod
+            || (uint8_t *)iter->name + iter->name_len > eod)
+            return;
+
         // Create a smb_file and fill it
         tmp = calloc(1, sizeof(smb_file));
         if (!tmp)
@@ -123,6 +136,8 @@ static void smb_tr2_find2_parse_entries(smb_file **files_p, smb_tr2_find2_entry 
         tmp->next = *files_p;
         *files_p  = tmp;
 
+        if (iter->next_entry == 0)
+            return;
         iter = (smb_tr2_find2_entry *)(((char *)iter) + iter->next_entry);
     }
 
@@ -144,6 +159,8 @@ static void smb_find_first_parse(smb_message *msg, smb_file **files_p)
     params  = (smb_tr2_findfirst2_params *)tr2->payload;
     iter    = (smb_tr2_find2_entry *)(tr2->payload + sizeof(smb_tr2_findfirst2_params));
     eod     = msg->packet->payload + msg->payload_size;
+    if ((uint8_t *)iter > eod)
+        return;
     count   = params->count;
 
     smb_tr2_find2_parse_entries(files_p, iter, count, eod);
@@ -165,6 +182,8 @@ static void smb_find_next_parse(smb_message *msg, smb_file **files_p)
     params  = (smb_tr2_findnext2_params *)tr2->payload;
     iter    = (smb_tr2_find2_entry *)(tr2->payload + sizeof(smb_tr2_findnext2_params));
     eod     = msg->packet->payload + msg->payload_size;
+    if ((uint8_t *)iter > eod)
+        return;
     count   = params->count;
     smb_tr2_find2_parse_entries(files_p, iter, count, eod);
     return;
