@@ -174,7 +174,8 @@ int             smb_session_connect(smb_session *s, const char *name,
     if (!s->transport.connect(ip, s->transport.session, name))
         return DSM_ERROR_NETWORK;
 
-    memcpy(s->srv.name, name, strlen(name) + 1);
+    strncpy(s->srv.name, name, sizeof(s->srv.name) - 1);
+    s->srv.name[sizeof(s->srv.name) - 1] = '\0';
 
     return smb_negotiate(s);
 }
