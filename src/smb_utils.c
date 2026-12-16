@@ -106,11 +106,11 @@ static size_t smb_iconv(const char *src, size_t src_len, char **dst,
 size_t      smb_to_utf16(const char *src, size_t src_len, char **dst)
 {
     return (smb_iconv(src, src_len, dst,
-                      current_encoding(), "UCS-2LE"));
+                      current_encoding(), "UTF-16LE"));
 }
 
 size_t      smb_from_utf16(const char *src, size_t src_len, char **dst)
 {
     return (smb_iconv(src, src_len, dst,
-                      "UCS-2LE", current_encoding()));
+                      "UTF-16LE", current_encoding()));
 }
