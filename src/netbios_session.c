@@ -58,6 +58,20 @@
 # define MSG_NOSIGNAL 0
 #endif
 
+static int session_wait_timeout(const netbios_session *s)
+{
+    return s->timeout_ms > 0 ? s->timeout_ms : -1;
+}
+
+// After a timeout the reply may still arrive and would be read as the answer to
+// the next request; shut the connection so every further call fails instead.
+static void session_fail_timeout(netbios_session *s, const char *where)
+{
+    BDSM_dbg("%s: timed out after %d ms\n", where, s->timeout_ms);
+    shutdown(s->socket, SHUT_RDWR);
+    errno = ETIMEDOUT;
+}
+
 static int open_socket_and_connect(netbios_session *s)
 {
     int pf = AF_INET;
@@ -95,7 +109,10 @@ static int open_socket_and_connect(netbios_session *s)
             goto error;
 
         /* Wait for connection, cf. EINPROGRESS in man connect(2) */
-        int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT, -1);
+        int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT,
+                                         session_wait_timeout(s));
+        if (ret == 0)
+            errno = ETIMEDOUT;
         if (ret <= 0)
             goto error;
 
@@ -192,6 +209,11 @@ void              netbios_session_destroy(netbios_session *s)
 void              netbios_session_abort(netbios_session *s)
 {
     netbios_abort_ctx_abort(&s->abort_ctx);
+}
+
+void              netbios_session_set_timeout(netbios_session *s, int timeout_ms)
+{
+    s->timeout_ms = timeout_ms > 0 ? timeout_ms : 0;
 }
 
 int netbios_session_connect(uint32_t ip, netbios_session *s,
@@ -304,7 +326,10 @@ int               netbios_session_packet_send(netbios_session *s)
     s->packet->length = htons(s->packet_cursor);
     to_send           = sizeof(netbios_session_packet) + s->packet_cursor;
 
-    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT, -1);
+    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLOUT,
+                                     session_wait_timeout(s));
+    if (ret == 0)
+        session_fail_timeout(s, "netbios_session_packet_send");
     if (ret <= 0)
         return 0;
 
@@ -321,7 +346,10 @@ int               netbios_session_packet_send(netbios_session *s)
 
 static ssize_t netbios_session_recv(netbios_session *s, void *buf, size_t len)
 {
-    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLIN, -1);
+    int ret = netbios_abort_ctx_wait(&s->abort_ctx, s->socket, POLLIN,
+                                     session_wait_timeout(s));
+    if (ret == 0)
+        session_fail_timeout(s, "netbios_session_recv");
     if (ret <= 0)
         return -1;
 

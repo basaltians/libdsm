@@ -68,6 +68,11 @@ void              smb_transport_abort_session(void *s)
     netbios_session_abort(s);
 }
 
+void              smb_transport_set_timeout(void *s, int timeout_ms)
+{
+    netbios_session_set_timeout(s, timeout_ms);
+}
+
 void              smb_transport_nbt(smb_transport *tr)
 {
     assert(tr != NULL);

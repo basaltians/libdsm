@@ -65,6 +65,8 @@ typedef struct              netbios_session_s
     size_t                      packet_cursor;
     // Our allocated packet, this is where the magic happen (both send and recv :)
     netbios_session_packet      *packet;
+    // Longest wait for the socket without progress, in ms; 0 waits forever
+    int                         timeout_ms;
 }                           netbios_session;
 
 
@@ -72,6 +74,7 @@ typedef struct              netbios_session_s
 netbios_session   *netbios_session_new(size_t buf_size);
 void              netbios_session_destroy(netbios_session *);
 void              netbios_session_abort(netbios_session *);
+void              netbios_session_set_timeout(netbios_session *, int timeout_ms);
 int               netbios_session_connect(uint32_t ip,
         netbios_session *s,
         const char *name,

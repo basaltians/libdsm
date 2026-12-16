@@ -71,6 +71,19 @@ BDSM_EXPORT
 void            smb_session_abort(smb_session *s);
 
 /**
+ * @brief Bound every network wait of this session.
+ * @details A wait for the socket that sees no progress for `timeout_ms` fails
+ * the call as a network error and shuts the connection down, so a late reply
+ * can't be taken for the answer to a later request. Destroy the session after
+ * a timeout. 0 (the default) waits forever.
+ *
+ * @param s The session object.
+ * @param timeout_ms The longest wait in milliseconds.
+ */
+BDSM_EXPORT
+void            smb_session_set_timeout(smb_session *s, int timeout_ms);
+
+/**
  * @brief Set the credentials for this session.
  * @details Any of the params except s can be NULL.
  *
