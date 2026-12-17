@@ -58,6 +58,30 @@ static void     asn1_display_error(const char *where, int errcode)
     BDSM_dbg("%s error: %s\n", where, asn1_strerror(errcode));
 }
 
+// DER-encodes token into a buffer of the size it needs, which the caller frees.
+// A server's long names make the NTLMSSP tokens long.
+static int      der_encode(ASN1_TYPE token, char **der, int *der_size,
+                           char *err_desc)
+{
+    int size = 0;
+    int res = asn1_der_coding(token, "", NULL, &size, err_desc);
+    if (res != ASN1_MEM_ERROR)
+        return res == ASN1_SUCCESS ? ASN1_GENERIC_ERROR : res;
+
+    *der = malloc(size);
+    if (*der == NULL)
+        return ASN1_MEM_ALLOC_ERROR;
+    res = asn1_der_coding(token, "", *der, &size, err_desc);
+    if (res != ASN1_SUCCESS)
+    {
+        free(*der);
+        *der = NULL;
+        return res;
+    }
+    *der_size = size;
+    return ASN1_SUCCESS;
+}
+
 static pthread_mutex_t s_tasn1_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static int      init_asn1(smb_session *s)
@@ -98,8 +122,8 @@ static int      negotiate(smb_session *s, const char *domain)
     smb_session_xsec_req  req;
     smb_buffer            ntlm;
     ASN1_TYPE             token;
-    int                   res, der_size = 128;
-    char                  der[128], err_desc[ASN1_MAX_ERROR_DESCRIPTION_SIZE];
+    int                   res, der_size = 0;
+    char                  *der = NULL, err_desc[ASN1_MAX_ERROR_DESCRIPTION_SIZE];
 
     msg = smb_message_new(SMB_CMD_SETUP);
     if (!msg)
@@ -129,15 +153,17 @@ static int      negotiate(smb_session *s, const char *domain)
     smb_buffer_free(&ntlm);
     if (res != ASN1_SUCCESS) goto error;
 
-    res = asn1_der_coding(token, "", der, &der_size, err_desc);
+    res = der_encode(token, &der, &der_size, err_desc);
     if (res != ASN1_SUCCESS)
     {
+        asn1_delete_structure(&token);
         smb_message_destroy(msg);
         BDSM_dbg("Encoding error: %s", err_desc);
         return DSM_ERROR_GENERIC;
     }
 
     smb_message_append(msg, der, der_size);
+    free(der);
     smb_message_put_utf16(msg, SMB_OS, strlen(SMB_OS));
     smb_message_put16(msg, 0);
     smb_message_put_utf16(msg, SMB_LANMAN, strlen(SMB_LANMAN));
@@ -169,6 +195,7 @@ static int      negotiate(smb_session *s, const char *domain)
 
 error:
     asn1_display_error("smb_session_login negotiate()", res);
+    asn1_delete_structure(&token);
     smb_message_destroy(msg);
     return DSM_ERROR_GENERIC;
 }
@@ -176,12 +203,12 @@ error:
 static int      challenge(smb_session *s)
 {
     char                  err_desc[ASN1_MAX_ERROR_DESCRIPTION_SIZE];
-    char                  resp_token[512];
+    char                  *resp_token;
     smb_message           msg;
     smb_session_xsec_resp *resp;
     smb_ntlmssp_challenge *challenge;
     ASN1_TYPE             token;
-    int                   res, resp_token_size = sizeof(resp_token);
+    int                   res, resp_token_size = 0;
 
     assert(s != NULL);
 
@@ -205,6 +232,11 @@ static int      challenge(smb_session *s)
     }
 
     resp = (smb_session_xsec_resp *)msg.packet->payload;
+    if (resp->xsec_blob_size > msg.payload_size - sizeof(smb_session_xsec_resp))
+    {
+        BDSM_dbg("spnego challenge(): security blob past the message\n");
+        return DSM_ERROR_NETWORK;
+    }
 
     asn1_create_element(s->spnego_asn1, "SPNEGO.NegotiationToken", &token);
     res = asn1_der_decoding(&token, resp->payload, resp->xsec_blob_size,
@@ -219,24 +251,53 @@ static int      challenge(smb_session *s)
 
     // XXX Check the value of "negTokenResp.negResult"
 
+    // The token carries the server's names: its size is the server's choice
+    res = asn1_read_value(token, "negTokenResp.responseToken", NULL,
+                          &resp_token_size);
+    if (res != ASN1_MEM_ERROR)
+    {
+        asn1_delete_structure(&token);
+        asn1_display_error("NegTokenResp responseToken size", res);
+        return DSM_ERROR_GENERIC;
+    }
+    resp_token = malloc(resp_token_size);
+    if (resp_token == NULL)
+    {
+        asn1_delete_structure(&token);
+        return DSM_ERROR_GENERIC;
+    }
     res = asn1_read_value(token, "negTokenResp.responseToken", resp_token,
                           &resp_token_size);
     asn1_delete_structure(&token);
     if (res != ASN1_SUCCESS)
     {
+        free(resp_token);
         asn1_display_error("NegTokenResp read responseToken", res);
         return DSM_ERROR_GENERIC;
     }
 
     // We got the server challenge, yeaaah.
     challenge = (smb_ntlmssp_challenge *)resp_token;
+    if ((size_t)resp_token_size < sizeof(smb_ntlmssp_challenge)
+        || challenge->tgt_offset < sizeof(smb_ntlmssp_challenge)
+        || challenge->tgt_offset > (size_t)resp_token_size
+        || challenge->tgt_len > (size_t)resp_token_size - challenge->tgt_offset)
+    {
+        free(resp_token);
+        BDSM_dbg("spnego challenge(): target info past the token\n");
+        return DSM_ERROR_NETWORK;
+    }
+    smb_buffer_free(&s->xsec_target);
     if (smb_buffer_alloc(&s->xsec_target, challenge->tgt_len) == 0)
+    {
+        free(resp_token);
         return DSM_ERROR_GENERIC;
-    memcpy(s->xsec_target.data,
-           challenge->data + challenge->tgt_offset - sizeof(smb_ntlmssp_challenge),
+    }
+    memcpy(s->xsec_target.data, resp_token + challenge->tgt_offset,
            s->xsec_target.size);
     s->srv.challenge = challenge->challenge;
     s->srv.uid       = msg.packet->header.uid;
+    free(resp_token);
 
     BDSM_dbg("Server challenge is 0x%"PRIx64"\n", s->srv.challenge);
 
@@ -250,8 +311,8 @@ static int      auth(smb_session *s, const char *domain, const char *user,
     smb_session_xsec_req  req;
     smb_buffer            ntlm;
     ASN1_TYPE             token;
-    int                   res, der_size = 512;
-    char                  der[512], err_desc[ASN1_MAX_ERROR_DESCRIPTION_SIZE];
+    int                   res, der_size = 0;
+    char                  *der = NULL, err_desc[ASN1_MAX_ERROR_DESCRIPTION_SIZE];
 
     msg = smb_message_new(SMB_CMD_SETUP);
     if (!msg)
@@ -282,15 +343,17 @@ static int      auth(smb_session *s, const char *domain, const char *user,
     smb_buffer_free(&ntlm);
     if (res != ASN1_SUCCESS) goto error;
 
-    res = asn1_der_coding(token, "", der, &der_size, err_desc);
+    res = der_encode(token, &der, &der_size, err_desc);
     if (res != ASN1_SUCCESS)
     {
+        asn1_delete_structure(&token);
         smb_message_destroy(msg);
         BDSM_dbg("Encoding error: %s", err_desc);
         return DSM_ERROR_GENERIC;
     }
 
     smb_message_append(msg, der, der_size);
+    free(der);
     if (msg->cursor % 2)
         smb_message_put8(msg, 0);
     smb_message_put_utf16(msg, SMB_OS, strlen(SMB_OS));
@@ -343,6 +406,7 @@ static int      auth(smb_session *s, const char *domain, const char *user,
 
 error:
     asn1_display_error("smb_session_login auth()", res);
+    asn1_delete_structure(&token);
     smb_message_destroy(msg);
     return DSM_ERROR_GENERIC;
 }
